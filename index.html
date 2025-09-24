@@ -1,0 +1,567 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8" />
+<title>Profesyonel Futbol Oyunu - AI Kontrollü Takımlar</title>
+<style>
+  body {
+    margin: 0; background: linear-gradient(#228822, #116611);
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    overflow: hidden;
+    user-select: none;
+  }
+  canvas {
+    display: block;
+    margin: 0 auto;
+    background: #2f7f2f;
+    border: 3px solid #fff;
+    box-shadow: 0 0 15px #0a0;
+  }
+  #ui {
+    position: fixed;
+    top: 10px; left: 50%;
+    transform: translateX(-50%);
+    color: white;
+    text-align: center;
+    user-select: none;
+    z-index: 10;
+  }
+  button {
+    background: #3a7d3a;
+    border: none;
+    color: white;
+    padding: 10px 20px;
+    margin: 0 5px;
+    font-size: 16px;
+    border-radius: 5px;
+    cursor: pointer;
+    transition: background 0.3s ease;
+  }
+  button:hover {
+    background: #2e5a2e;
+  }
+</style>
+</head>
+<body>
+
+<div id="ui">
+  <button id="startBtn">Başlat</button>
+  <button id="pauseBtn" disabled>Duraklat</button>
+  <div style="margin-top:10px;">Skor: <span id="scoreRed">0</span> - <span id="scoreBlue">0</span></div>
+  <div>Kontrol Edilen Oyuncu: <span id="controlledPlayerName">Henüz Başlamadı</span></div>
+</div>
+
+<canvas id="gameCanvas" width="900" height="550"></canvas>
+
+<script>
+// --- CANVAS SETUP ---
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const WIDTH = canvas.width;
+const HEIGHT = canvas.height;
+
+// --- GLOBALS ---
+let gameStarted = false;
+let gamePaused = false;
+let animationFrameId = null;
+
+const scoreRedEl = document.getElementById('scoreRed');
+const scoreBlueEl = document.getElementById('scoreBlue');
+const controlledPlayerNameEl = document.getElementById('controlledPlayerName');
+
+let scoreRed = 0;
+let scoreBlue = 0;
+
+// --- TOP NESNESİ ---
+class Ball {
+  constructor() {
+    this.radius = 12;
+    this.x = WIDTH / 2;
+    this.y = HEIGHT / 2;
+    this.speedX = 0;
+    this.speedY = 0;
+    this.maxSpeed = 9;
+  }
+  draw() {
+    // Beyaz top zemin
+    ctx.fillStyle = '#fff';
+    ctx.shadowColor = 'white';
+    ctx.shadowBlur = 8;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Siyah altıgen deseni (basitleştirilmiş)
+    ctx.fillStyle = 'black';
+    const hexRadius = this.radius * 0.5;
+    for (let i = 0; i < 6; i++) {
+      const angle = i * Math.PI / 3;
+      const x = this.x + Math.cos(angle) * hexRadius;
+      const y = this.y + Math.sin(angle) * hexRadius;
+      ctx.beginPath();
+      for (let j = 0; j < 6; j++) {
+        const subAngle = j * Math.PI / 3;
+        const sx = x + Math.cos(subAngle) * hexRadius * 0.45;
+        const sy = y + Math.sin(subAngle) * hexRadius * 0.45;
+        if (j === 0) ctx.moveTo(sx, sy);
+        else ctx.lineTo(sx, sy);
+      }
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Orta küçük siyah daire
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.radius * 0.22, 0, 2 * Math.PI);
+    ctx.fill();
+  }
+  update() {
+    this.x += this.speedX;
+    this.y += this.speedY;
+
+    // Duvarlar
+    if (this.y - this.radius < 10) {
+      this.y = 10 + this.radius;
+      this.speedY = -this.speedY;
+    }
+    if (this.y + this.radius > HEIGHT - 10) {
+      this.y = HEIGHT - 10 - this.radius;
+      this.speedY = -this.speedY;
+    }
+
+    if (this.x - this.radius < 10) {
+      this.x = 10 + this.radius;
+      this.speedX = -this.speedX;
+    }
+    if (this.x + this.radius > WIDTH - 10) {
+      this.x = WIDTH - 10 - this.radius;
+      this.speedX = -this.speedX;
+    }
+
+    // Hızı azaltarak doğal yavaşlama
+    this.speedX *= 0.95;
+    this.speedY *= 0.95;
+
+    if (Math.abs(this.speedX) < 0.1) this.speedX = 0;
+    if (Math.abs(this.speedY) < 0.1) this.speedY = 0;
+  }
+  reset() {
+    this.x = WIDTH / 2;
+    this.y = HEIGHT / 2;
+    this.speedX = 0;
+    this.speedY = 0;
+  }
+}
+
+// --- OYUNCU NESNESİ ---
+class Player {
+  constructor(name, number, teamColor, x, y, isControlled = false, country = '') {
+    this.name = name;
+    this.number = number;
+    this.teamColor = teamColor; // 'red' veya 'blue'
+    this.x = x;
+    this.y = y;
+    this.radius = 16;
+    this.speed = 3.5;
+    this.dx = 0;
+    this.dy = 0;
+    this.isControlled = isControlled; // Kullanıcı mı kontrol ediyor?
+    this.country = country;
+    this.shootCooldown = 0;
+  }
+
+  draw() {
+    // Forma gövdesi
+    ctx.beginPath();
+    ctx.fillStyle = this.teamColor === 'red' ? '#cc2222' : '#2244cc';
+    ctx.shadowColor = 'black';
+    ctx.shadowBlur = 6;
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#111';
+    ctx.ellipse(this.x, this.y, this.radius * 0.9, this.radius, 0, 0, 2 * Math.PI);
+    ctx.fill();
+    ctx.stroke();
+
+    // Baş (daire)
+    ctx.beginPath();
+    ctx.fillStyle = '#f0d7b0';
+    ctx.shadowBlur = 3;
+    ctx.arc(this.x, this.y - this.radius * 1.1, this.radius * 0.55, 0, 2 * Math.PI);
+    ctx.fill();
+    ctx.stroke();
+
+    // Kol çizgileri
+    ctx.beginPath();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'black';
+    ctx.moveTo(this.x - this.radius * 0.65, this.y - this.radius * 0.3);
+    ctx.lineTo(this.x - this.radius * 1.25, this.y + this.radius * 0.5);
+    ctx.moveTo(this.x + this.radius * 0.65, this.y - this.radius * 0.3);
+    ctx.lineTo(this.x + this.radius * 1.25, this.y + this.radius * 0.5);
+    ctx.stroke();
+
+    // Bacaklar
+    ctx.beginPath();
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = 'black';
+    ctx.moveTo(this.x - this.radius * 0.3, this.y + this.radius);
+    ctx.lineTo(this.x - this.radius * 0.8, this.y + this.radius * 1.8);
+    ctx.moveTo(this.x + this.radius * 0.3, this.y + this.radius);
+    ctx.lineTo(this.x + this.radius * 0.8, this.y + this.radius * 1.8);
+    ctx.stroke();
+
+    // Forma numarası
+    ctx.fillStyle = 'white';
+    ctx.font = `bold ${this.radius}px Arial`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(this.number, this.x, this.y);
+
+    // İsim üstte
+    ctx.fillStyle = 'white';
+    ctx.font = '12px Arial';
+    ctx.fillText(this.name, this.x, this.y - this.radius * 1.7);
+
+    // Ülke adı altına (küçük ve gri)
+    ctx.fillStyle = '#ddd';
+    ctx.font = '10px Arial';
+    ctx.fillText(this.country, this.x, this.y - this.radius * 1.4);
+  }
+
+  update(ball) {
+    if (this.isControlled) {
+      // Kullanıcı kontrolleri, tuşlar dışarıda global olarak yönetilecek
+      this.x += this.dx;
+      this.y += this.dy;
+
+      // Saha sınırları
+      if (this.x - this.radius < 10) this.x = 10 + this.radius;
+      if (this.x + this.radius > WIDTH - 10) this.x = WIDTH - 10 - this.radius;
+      if (this.y - this.radius < 10) this.y = 10 + this.radius;
+      if (this.y + this.radius > HEIGHT - 10) this.y = HEIGHT - 10 - this.radius;
+    } else {
+      // AI hareketi
+      this.aiMove(ball);
+    }
+
+    // Shoot cooldown update
+    if (this.shootCooldown > 0) this.shootCooldown--;
+  }
+
+  aiMove(ball) {
+    // Basit AI:
+    // - Topa yaklaş
+    // - Eğer top yakınsa şut çek veya pas ver
+    // - Yoksa pozisyonuna dön
+
+    const distToBall = distance(this.x, this.y, ball.x, ball.y);
+
+    // Eğer top çok yakınsa topa yönel
+    if (distToBall < 200) {
+      const angle = Math.atan2(ball.y - this.y, ball.x - this.x);
+      this.dx = Math.cos(angle) * this.speed * 0.85;
+      this.dy = Math.sin(angle) * this.speed * 0.85;
+
+      // Top çok yakınsa (topun çevresinde), şut ya da pas şansı
+      if (distToBall < this.radius + ball.radius + 5 && this.shootCooldown === 0) {
+        this.shoot(ball);
+        this.shootCooldown = 60 + Math.floor(Math.random() * 60);
+      }
+    } else {
+      // Pozisyona dön (örneğin başlangıç pozisyonuna)
+      const angleHome = Math.atan2(this.startY - this.y, this.startX - this.x);
+      const distHome = distance(this.x, this.y, this.startX, this.startY);
+      if (distHome > 4) {
+        this.dx = Math.cos(angleHome) * this.speed * 0.5;
+        this.dy = Math.sin(angleHome) * this.speed * 0.5;
+      } else {
+        this.dx = 0;
+        this.dy = 0;
+      }
+    }
+
+    this.x += this.dx;
+    this.y += this.dy;
+
+    // Saha sınırları
+    if (this.x - this.radius < 10) this.x = 10 + this.radius;
+    if (this.x + this.radius > WIDTH - 10) this.x = WIDTH - 10 - this.radius;
+    if (this.y - this.radius < 10) this.y = 10 + this.radius;
+    if (this.y + this.radius > HEIGHT - 10) this.y = HEIGHT - 10 - this.radius;
+  }
+
+  shoot(ball) {
+    // Topun hızını oyuncudan topa veriyoruz, şut vuruşu
+    const angle = Math.atan2(ball.y - this.y, ball.x - this.x);
+    const power = 12 + Math.random() * 6;
+
+    ball.speedX = Math.cos(angle) * power;
+    ball.speedY = Math.sin(angle) * power;
+  }
+}
+
+// --- Yardımcı Fonksiyonlar ---
+function distance(x1, y1, x2, y2) {
+  return Math.hypot(x2 - x1, y2 - y1);
+}
+
+// --- TAKIMLAR VE OYUNCULAR ---
+
+const teamRedPlayers = [];
+const teamBluePlayers = [];
+
+// Takım isimleri ve ülkeler
+const teams = {
+  red: { name: "Brezilya", color: "red", country: "Brezilya" },
+  blue: { name: "Arjantin", color: "blue", country: "Arjantin" }
+};
+
+// Ünlü futbolcu isimleri ve numaraları (örnekler)
+const famousPlayersRed = [
+  {name:"Neymar", number:10},
+  {name:"Pelé", number:9},
+  {name:"Zico", number:8},
+  {name:"Ronaldinho", number:11},
+  {name:"Ronaldo", number:7},
+  {name:"Cafu", number:2},
+  {name:"Roberto Carlos", number:3},
+  {name:"Kaká", number:6},
+  {name:"Sócrates", number:5},
+  {name:"Garrincha", number:4},
+  {name:"Taffarel", number:1}
+];
+
+const famousPlayersBlue = [
+  {name:"Messi", number:10},
+  {name:"Maradona", number:9},
+  {name:"Di María", number:7},
+  {name:"Aguero", number:19},
+  {name:"Tevez", number:11},
+  {name:"Mascherano", number:14},
+  {name:"Batistuta", number:20},
+  {name:"Riquelme", number:8},
+  {name:"Higuaín", number:9},
+  {name:"Díaz", number:5},
+  {name:"Andújar", number:1}
+];
+
+// Başlangıç pozisyonları yaklaşık olarak
+const redStartPositions = [
+  {x: 150, y: HEIGHT/2}, // kaleci
+  {x: 230, y: HEIGHT/2 - 110},
+  {x: 230, y: HEIGHT/2 - 50},
+  {x: 230, y: HEIGHT/2 + 50},
+  {x: 230, y: HEIGHT/2 + 110},
+  {x: 400, y: HEIGHT/2 - 90},
+  {x: 400, y: HEIGHT/2 - 25},
+  {x: 400, y: HEIGHT/2 + 25},
+  {x: 400, y: HEIGHT/2 + 90},
+  {x: 570, y: HEIGHT/2 - 50},
+  {x: 570, y: HEIGHT/2 + 50}
+];
+
+const blueStartPositions = [
+  {x: WIDTH-150, y: HEIGHT/2}, // kaleci
+  {x: WIDTH-230, y: HEIGHT/2 - 110},
+  {x: WIDTH-230, y: HEIGHT/2 - 50},
+  {x: WIDTH-230, y: HEIGHT/2 + 50},
+  {x: WIDTH-230, y: HEIGHT/2 + 110},
+  {x: WIDTH-400, y: HEIGHT/2 - 90},
+  {x: WIDTH-400, y: HEIGHT/2 - 25},
+  {x: WIDTH-400, y: HEIGHT/2 + 25},
+  {x: WIDTH-400, y: HEIGHT/2 + 90},
+  {x: WIDTH-570, y: HEIGHT/2 - 50},
+  {x: WIDTH-570, y: HEIGHT/2 + 50}
+];
+
+// --- OYUNCU YARATMA ---
+function createTeams() {
+  teamRedPlayers.length = 0;
+  teamBluePlayers.length = 0;
+
+  for(let i=0; i<11; i++) {
+    let isControlled = i === 0; // Sadece ilk oyuncu kırmızı takımda kontrol edilir (kullanıcı)
+    let pRed = new Player(
+      famousPlayersRed[i].name,
+      famousPlayersRed[i].number,
+      'red',
+      redStartPositions[i].x,
+      redStartPositions[i].y,
+      isControlled,
+      teams.red.country
+    );
+    pRed.startX = pRed.x;
+    pRed.startY = pRed.y;
+    teamRedPlayers.push(pRed);
+
+    let pBlue = new Player(
+      famousPlayersBlue[i].name,
+      famousPlayersBlue[i].number,
+      'blue',
+      blueStartPositions[i].x,
+      blueStartPositions[i].y,
+      false,
+      teams.blue.country
+    );
+    pBlue.startX = pBlue.x;
+    pBlue.startY = pBlue.y;
+    teamBluePlayers.push(pBlue);
+  }
+}
+
+// --- OYUNUN ANA GÜNCELLEME VE ÇİZİM DÖNGÜLERİ ---
+
+const ball = new Ball();
+
+// Klavye kontrol nesnesi
+const keys = {};
+window.addEventListener('keydown', e => {
+  keys[e.key.toLowerCase()] = true;
+});
+window.addEventListener('keyup', e => {
+  keys[e.key.toLowerCase()] = false;
+});
+
+function update() {
+  if(!gameStarted || gamePaused) return;
+
+  // Kontrol edilen oyuncu hareketi
+  let controlledPlayer = teamRedPlayers.find(p => p.isControlled);
+  if(controlledPlayer) {
+    controlledPlayer.dx = 0; controlledPlayer.dy = 0;
+    if(keys['arrowleft'] || keys['a']) controlledPlayer.dx = -controlledPlayer.speed;
+    if(keys['arrowright'] || keys['d']) controlledPlayer.dx = controlledPlayer.speed;
+    if(keys['arrowup'] || keys['w']) controlledPlayer.dy = -controlledPlayer.speed;
+    if(keys['arrowdown'] || keys['s']) controlledPlayer.dy = controlledPlayer.speed;
+
+    controlledPlayer.update(ball);
+  }
+
+  // Diğer oyuncular (AI)
+  teamRedPlayers.forEach(p => {
+    if(!p.isControlled) p.update(ball);
+  });
+  teamBluePlayers.forEach(p => p.update(ball));
+
+  // Top güncelle
+  ball.update();
+
+  // Çarpışma kontrolü (top ve oyuncular)
+  [...teamRedPlayers, ...teamBluePlayers].forEach(player => {
+    const dist = distance(player.x, player.y, ball.x, ball.y);
+    if(dist < player.radius + ball.radius) {
+      // Topa vurduğunda top yön değiştirsin, hızlansın biraz
+      const angle = Math.atan2(ball.y - player.y, ball.x - player.x);
+      ball.speedX = Math.cos(angle) * 10;
+      ball.speedY = Math.sin(angle) * 10;
+    }
+  });
+
+  // Skor kontrol (top kaleye girerse)
+  if(ball.x - ball.radius < 10) {
+    // Sağ takım gol
+    scoreBlue++;
+    resetAfterGoal();
+  }
+  if(ball.x + ball.radius > WIDTH - 10) {
+    // Kırmızı takım gol
+    scoreRed++;
+    resetAfterGoal();
+  }
+}
+
+function resetAfterGoal() {
+  ball.reset();
+  createTeams();
+  updateScoreUI();
+}
+
+function updateScoreUI() {
+  scoreRedEl.textContent = scoreRed;
+  scoreBlueEl.textContent = scoreBlue;
+  let controlled = teamRedPlayers.find(p => p.isControlled);
+  if(controlled) controlledPlayerNameEl.textContent = controlled.name;
+  else controlledPlayerNameEl.textContent = "Yok";
+}
+
+function drawField() {
+  // Saha yeşili
+  ctx.fillStyle = '#207720';
+  ctx.fillRect(0,0,WIDTH,HEIGHT);
+
+  // Dış sınır
+  ctx.strokeStyle = 'white';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(10, 10, WIDTH-20, HEIGHT-20);
+
+  // Orta çizgi
+  ctx.beginPath();
+  ctx.moveTo(WIDTH/2, 10);
+  ctx.lineTo(WIDTH/2, HEIGHT-10);
+  ctx.stroke();
+
+  // Orta daire
+  ctx.beginPath();
+  ctx.arc(WIDTH/2, HEIGHT/2, 70, 0, 2*Math.PI);
+  ctx.stroke();
+
+  // Kale alanları
+  ctx.strokeRect(10, HEIGHT/2 - 70, 60, 140);
+  ctx.strokeRect(WIDTH - 70, HEIGHT/2 - 70, 60, 140);
+}
+
+function draw() {
+  ctx.clearRect(0,0,WIDTH,HEIGHT);
+
+  drawField();
+
+  teamRedPlayers.forEach(p => p.draw());
+  teamBluePlayers.forEach(p => p.draw());
+
+  ball.draw();
+}
+
+function gameLoop() {
+  update();
+  draw();
+  if(gameStarted && !gamePaused) {
+    animationFrameId = requestAnimationFrame(gameLoop);
+  }
+}
+
+// --- Başlat / Duraklat Butonları ---
+const startBtn = document.getElementById('startBtn');
+const pauseBtn = document.getElementById('pauseBtn');
+
+startBtn.addEventListener('click', () => {
+  if(!gameStarted) {
+    createTeams();
+    ball.reset();
+    scoreRed = 0;
+    scoreBlue = 0;
+    updateScoreUI();
+    gameStarted = true;
+    gamePaused = false;
+    startBtn.disabled = true;
+    pauseBtn.disabled = false;
+    gameLoop();
+  }
+});
+
+pauseBtn.addEventListener('click', () => {
+  if(!gameStarted) return;
+  gamePaused = !gamePaused;
+  pauseBtn.textContent = gamePaused ? 'Devam Et' : 'Duraklat';
+  if(!gamePaused) gameLoop();
+});
+
+// --- Başlangıç ---
+updateScoreUI();
+
+</script>
+
+</body>
+</html>
+
+
+
